@@ -1,0 +1,166 @@
+# Fast Updates Without Re-rendering Everything
+
+## Where I started
+
+The crane HUD animates at 60 frames per second. A hook runs a `requestAnimationFrame` loop and calls `setGuidance(...)` on every frame, and the HUD draws whatever comes out. It looked great. Then I opened three views on one laptop and the fan spun up.
+
+The hook was called in the top-level operator view. So 60 times a second, React re-rendered the whole view: the HUD, but also the status card, the metric cards, the cue arrows and the map. Most of those change about once a second at most.
+
+## What a state update actually costs
+
+When you call a state setter, React re-renders **the component that owns the state, and every component below it**. It doesn't matter whether a child uses the value. Rendering means calling the component function again and comparing the result with the last one. That's usually cheap, but "usually cheap" times 60 per second times a whole screen adds up, especially on a tablet.
+
+Two JS facts decide whether an update re-renders at all:
+
+```ts
+setCount(5);             // current value is 5: React bails out, no re-render
+setHooks({ x: 1, y: 2 }); // a new object: always "changed", even with the same content
+```
+
+React compares the old and new value with `Object.is`. Two strings with the same content are equal. Two objects never are, unless they are the same object. So a loop that builds a fresh object every frame re-renders every frame, even while nothing moves.
+
+## Step 0: measure first
+
+Before changing anything, find out whether it's actually a problem:
+
+- **React DevTools Profiler** records which components rendered and how long each took. Its setting "Highlight updates when components render" flashes every component as it renders, which makes a 60 fps re-render obvious at a glance.
+- **The browser's Performance tab**, with CPU throttling turned on to imitate a slower device.
+- **Measure a production build** (`npm run build` and `npm run preview`). The development build plus StrictMode is noticeably slower and exaggerates everything.
+
+If nothing stutters on the real device, it may be fine to leave it. Optimising without numbers is guessing.
+
+## Fix 1: don't update when nothing changed
+
+The cheapest fix. Inside the loop, only call the setter when the value has moved by a meaningful amount:
+
+```ts
+if (Math.abs(next.x - shown.x) > 0.001 || Math.abs(next.y - shown.y) > 0.001) {
+  setHooks(next);
+}
+```
+
+While the cranes stand still, the loop still runs but React does nothing. It doesn't help while things move, but idle screens become almost free.
+
+## Fix 2: move the state down (colocation)
+
+A component should only own state that it, or its children, actually display. If only the HUD needs 60 fps values, the hook call belongs **inside** the HUD (or a small wrapper around it), not in the view:
+
+```tsx
+// before: OperatorView owns the fast state, the whole view re-renders 60/s
+function OperatorView() {
+  const guidance = useSmoothGuidance(start);
+  return (
+    <>
+      <StatusCard status={guidance?.status} />
+      <CrosshairHud guidance={guidance} />
+    </>
+  );
+}
+
+// after: only LiveCrosshairHud re-renders 60/s
+function LiveCrosshairHud({ start }) {
+  const guidance = useSmoothGuidance(start);
+  return <CrosshairHud guidance={guidance} />;
+}
+```
+
+Wrapping the JSX alone doesn't help. What matters is **where the state lives**, not where the JSX sits.
+
+The catch shows up when other parts of the view need the same values. Here, the cue arrows decided whether to light up from the smoothed values. If the view used the raw 1 Hz message while the HUD drew the smoothed one, the two could disagree for part of a second near a threshold. So before splitting, list who reads what and at which rate:
+
+| Part | Needs | Rate |
+|---|---|---|
+| HUD zone | smoothed position | every frame |
+| Cue on/off | crosses a threshold | rarely |
+| Metric cards | raw numbers | once per message |
+
+## Fix 3: subscribe to a slice with `useSyncExternalStore`
+
+When some parts need every frame and others only need a derived fact ("is the cue on?"), keep the fast value **outside React** and let each component read only what it needs.
+
+A tiny store is just a value plus a list of listeners:
+
+```ts
+function createStore<T>(initial: T) {
+  let value = initial;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set(next: T) {
+      value = next;
+      listeners.forEach((l) => l());
+    },
+    subscribe(l: () => void) {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+  };
+}
+```
+
+The animation loop calls `store.set(...)` every frame. That doesn't touch React by itself. Components connect with `useSyncExternalStore(subscribe, getSnapshot)`, which re-renders a component only when **its snapshot** changes:
+
+```tsx
+// HUD: snapshot is the whole object, new every frame, so it re-renders every frame
+const guidance = useSyncExternalStore(store.subscribe, store.get);
+
+// view: snapshot is a string, so it only re-renders when the string changes
+const cues = useSyncExternalStore(store.subscribe, () => cueKey(store.get()));
+// cueKey returns e.g. "up,left" or ""
+```
+
+The trick is the `Object.is` fact from above. A snapshot that's a **primitive** (string, number, boolean) stays equal as long as its content does, so the view sleeps through 60 updates a second and wakes up only when a cue flips.
+
+Two rules for `getSnapshot`: it must return the same value when nothing changed (returning a new object from it on every call makes React loop and warn), and it should be cheap, since React calls it often.
+
+This is the same idea state libraries like Zustand build on: a store outside React, plus selectors so each component subscribes to a slice.
+
+## Fix 4: skip React for the animation (refs)
+
+React state is designed for discrete changes: a click, a message, a mode switch. Continuous animation is often written **imperatively**: the loop writes straight to a DOM node or canvas shape through a ref, and React never re-renders at all.
+
+```tsx
+function Zone({ store }) {
+  const ref = useRef<Konva.Ellipse>(null);
+
+  useEffect(() => {
+    let frame = requestAnimationFrame(function loop() {
+      const { x, y } = store.get();
+      ref.current?.position({ x, y }); // no setState, no render
+      frame = requestAnimationFrame(loop);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [store]);
+
+  return <Ellipse ref={ref} radiusX={1.2} radiusY={0.4} />; // rendered once
+}
+```
+
+Animation libraries work this way: Framer Motion's motion values, react-spring, react-three-fiber's `useFrame`. Writing to `ref.current` never triggers a render (see State, Refs and Derived Values).
+
+The cost is real, though:
+
+- **Two sources of truth.** The JSX no longer shows where the shape is. You have to find the loop to know.
+- **Everything that depends on the value goes imperative too**, or needs a bridge back into React (Fix 3).
+- **Harder to test.** You can't assert on rendered props anymore.
+
+## Choosing
+
+Go from cheap and simple to powerful and complex, and stop when the profiler says it's fine:
+
+1. Measure.
+2. Don't set state when nothing changed.
+3. Move fast state down to the component that draws it.
+4. A store with `useSyncExternalStore` when several parts read the same fast value at different rates.
+5. Refs and imperative updates when even one component re-rendering per frame is too much.
+
+State-driven rendering is the right default because it's readable and testable. The others are optimisations you reach for with numbers in hand.
+
+## Takeaway
+
+A state update re-renders its owner and everything below it, and a new object always counts as a change. Keep fast state as low as possible, skip updates that change nothing, and when parts need the same value at different rates, put it in a store and give each component a primitive snapshot. Refs skip React completely, at the price of readability.
+
+## Open threads for next time
+
+- `React.memo` and why it often doesn't help when props are new objects or functions every render.
+- The React Compiler, which memoizes automatically, and what it does and doesn't fix here.

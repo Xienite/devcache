@@ -1,0 +1,131 @@
+# Utility Types and Template Literal Types
+
+## Where I started
+
+A server sends a calibration state object with one boolean per crane and marker:
+
+```ts
+type CalibrationStateDto = {
+  crane1ASet: boolean;
+  crane1BSet: boolean;
+  crane2ASet: boolean;
+  crane2BSet: boolean;
+  isCalibrated: boolean;
+  distanceMismatchMeters: number | null;
+  crane2Geometry: CraneGeometryDto | null;
+  lastRejectionReason: RejectionReason | null;
+};
+```
+
+My UI was a 2 × 2 grid of cells, and each cell had to read its own flag. I wanted the types to make that safe: only the four flag keys allowed, and indexing gives `boolean`. Along the way I tried `Omit`, `toLowerCase()` and `string` keys, and each failed for a different reason.
+
+## Object types vs unions of keys
+
+The first thing to get straight: TypeScript has two kinds of things here, and the utility types are split along that line.
+
+- **An object type:** `CalibrationStateDto`, with properties.
+- **A union of keys:** `keyof CalibrationStateDto`, which is `"crane1ASet" | "crane1BSet" | ... | "lastRejectionReason"`. Just strings.
+
+| Works on | Keep | Remove |
+|---|---|---|
+| Object types | `Pick<T, Keys>` | `Omit<T, Keys>` |
+| Unions | `Extract<U, Keep>` | `Exclude<U, Remove>` |
+
+```ts
+type Flags = Pick<CalibrationStateDto, "crane1ASet" | "crane1BSet">;
+// { crane1ASet: boolean; crane1BSet: boolean }  (an object type)
+
+type Keys = Exclude<keyof CalibrationStateDto, "isCalibrated">;
+// all key names except "isCalibrated"  (a union)
+```
+
+I reached for `Omit` on a union of keys, which is the wrong tool: `Omit` builds an **object type** without some properties. For narrowing a union of key names, use `Extract` or `Exclude`.
+
+## Why plain `keyof` is too wide
+
+```ts
+function isSet(state: CalibrationStateDto, key: keyof CalibrationStateDto) {
+  return state[key]; // boolean | number | CraneGeometryDto | RejectionReason | null
+}
+```
+
+Indexing with a union of keys gives the union of **all** their value types. To get just `boolean`, the key type has to contain only the boolean keys.
+
+## Keep, don't remove
+
+`Exclude` would work, by listing every key you **don't** want. But that's the fragile direction. When someone adds a field to the server's type later, it silently joins your allowed set. Saying what you **want** stays correct when the type grows:
+
+```ts
+type FlagKey = "crane1ASet" | "crane1BSet" | "crane2ASet" | "crane2BSet";
+```
+
+Plain and obviously right. But there's a neater way to say "all keys ending in `Set`".
+
+## Template literal types
+
+Template literal syntax works at the type level too. With unions inside, TypeScript builds **every combination**:
+
+```ts
+type CraneNumber = "Crane1" | "Crane2";
+type Marker = "A" | "B";
+
+type Slot = `${CraneNumber}${Marker}`;
+// "Crane1A" | "Crane1B" | "Crane2A" | "Crane2B"
+
+const busy: Record<Slot, boolean> = { Crane1A: false, Crane1B: false, Crane2A: false, Crane2B: false };
+```
+
+That replaced a fixed-order array where I had to remember that index 2 meant "Crane 1, marker B". `Record<Slot, ...>` also forces all four keys to exist.
+
+They also work as **patterns**: `${string}` matches any string, `${number}` any number.
+
+```ts
+type FlagKey = Extract<keyof CalibrationStateDto, `${string}Set`>;
+// "crane1ASet" | "crane1BSet" | "crane2ASet" | "crane2BSet"
+```
+
+"Keep the keys that end in `Set`." It still compiles to exactly the four literals.
+
+Patterns can be more specific than `${string}`. A pairing type had `crane1Id`, `crane2Id`, `crane1DeviceId` and `crane2DeviceId`. `${string}Id` matches all four, since `DeviceId` also ends in `Id`. Only letting a number vary fixes it:
+
+```ts
+type IdKey = Extract<keyof PairingStateDto, `crane${number}Id`>;
+// "crane1Id" | "crane2Id"   ("1Device" is not a number)
+```
+
+## A typed lookup instead of string tricks
+
+The UI's slot names (`Crane1A`) don't match the server's field names (`crane1ASet`). My first idea was to build the key with string methods:
+
+```ts
+const key = `${crane.toLowerCase()}${marker}Set`;
+state[key]; // error
+```
+
+This fails at the type level: `toLowerCase()` is declared to return plain `string`, even when called on `"Crane1" | "Crane2"`. The result is just `string`, and you can't index an object type with any old string. TypeScript does have intrinsic types for this (`Lowercase<T>`, `Uppercase<T>`, `Capitalize<T>`), but the **method** isn't typed to return them. Types and runtime functions are separate worlds, and this is a spot where they don't line up.
+
+The clean fix is an explicit, typed lookup table:
+
+```ts
+const TO_FLAG: Record<Slot, FlagKey> = {
+  Crane1A: "crane1ASet",
+  Crane1B: "crane1BSet",
+  Crane2A: "crane2ASet",
+  Crane2B: "crane2BSet",
+};
+
+state?.[TO_FLAG[`${crane}${marker}`]] ?? false; // boolean
+```
+
+`Record<Slot, FlagKey>` checks both sides: every slot must be present, and every value must be a real flag key. A typo like `"crane1aSet"` is now a compile error instead of a silent `undefined` at runtime.
+
+A design hint I got along the way: if a lookup forces you to **repeat** a value (like writing the same crane ID for marker A and marker B), it's keyed by the wrong thing. A crane's ID belongs in a separate table keyed by crane alone.
+
+## Takeaway
+
+`Pick` and `Omit` reshape object types. `Extract` and `Exclude` filter unions, such as `keyof T`. Prefer listing what you keep over what you remove, so new fields don't sneak in. Template literal types build unions from combinations and match key patterns (`${string}Set`, `crane${number}Id`). String methods like `toLowerCase()` lose literal types, so map between naming schemes with a typed `Record` instead.
+
+## Open threads for next time
+
+- `Partial`, `Required` and `Readonly` in real code.
+- Mapped types with key remapping (`as`), which can rename keys, e.g. turn every key into `${Key}Set`.

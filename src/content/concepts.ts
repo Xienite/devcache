@@ -40,6 +40,13 @@ import {
   ArrowUpCircleIcon,
   ArrowLongRightIcon,
   SwatchIcon,
+  FireIcon,
+  RectangleGroupIcon,
+  ServerStackIcon,
+  SignalSlashIcon,
+  Cog6ToothIcon,
+  ViewColumnsIcon,
+  WrenchScrewdriverIcon,
 } from "@heroicons/react/24/outline";
 
 import AsyncRaceConditions from "./dev/async-race-conditions.mdx";
@@ -82,6 +89,13 @@ import Interpolation from "./dev/interpolation.mdx";
 import VectorsBasics from "./dev/vectors-basics.mdx";
 import CssCustomProperties from "./dev/css-custom-properties.mdx";
 import SharingStateUpward from "./dev/sharing-state-upward.mdx";
+import ReactFastUpdates from "./dev/react-fast-updates.mdx";
+import ContainerPresentational from "./dev/container-presentational.mdx";
+import ServerStateSync from "./dev/server-state-sync.mdx";
+import DetectingStaleData from "./dev/detecting-stale-data.mdx";
+import BuildVsRuntimeConfig from "./dev/build-vs-runtime-config.mdx";
+import CssFlexScrollSticky from "./dev/css-flex-scroll-sticky.mdx";
+import UtilityAndTemplateLiteralTypes from "./dev/utility-and-template-literal-types.mdx";
 
 export type Concept = {
   slug: string;
@@ -219,6 +233,13 @@ export const sections: Section[] = [
         icon: DocumentTextIcon,
         Content: TypescriptDeclarationFiles,
       },
+      {
+        slug: "utility-and-template-literal-types",
+        title: "Utility Types and Template Literal Types",
+        description: "Pick vs Extract, key patterns and typed lookups",
+        icon: WrenchScrewdriverIcon,
+        Content: UtilityAndTemplateLiteralTypes,
+      },
     ],
   },
   {
@@ -260,6 +281,13 @@ export const sections: Section[] = [
         icon: SwatchIcon,
         Content: CssCustomProperties,
       },
+      {
+        slug: "css-flex-scroll-sticky",
+        title: "Flexbox Sizing, Scroll Areas and Sticky",
+        description: "min-h-0, stretch, sticky parents and absolute overlays",
+        icon: ViewColumnsIcon,
+        Content: CssFlexScrollSticky,
+      },
     ],
   },
   {
@@ -279,6 +307,27 @@ export const sections: Section[] = [
         description: "Exactly one instance, and why global access is the catch",
         icon: CubeIcon,
         Content: Singleton,
+      },
+      {
+        slug: "server-state-sync",
+        title: "Syncing State from a Server",
+        description: "Commands up, state down, snapshots and event ordering",
+        icon: ServerStackIcon,
+        Content: ServerStateSync,
+      },
+      {
+        slug: "detecting-stale-data",
+        title: "Detecting Stale Data",
+        description: "Late vs dead feeds, the sawtooth and hysteresis",
+        icon: SignalSlashIcon,
+        Content: DetectingStaleData,
+      },
+      {
+        slug: "build-vs-runtime-config",
+        title: "Build-Time vs Runtime Configuration",
+        description: "Baked-in frontend values, build args and config layers",
+        icon: Cog6ToothIcon,
+        Content: BuildVsRuntimeConfig,
       },
     ],
   },
@@ -355,6 +404,20 @@ export const sections: Section[] = [
         description: "When a parent needs a child's value, and why not an effect",
         icon: ArrowUpCircleIcon,
         Content: SharingStateUpward,
+      },
+      {
+        slug: "container-presentational",
+        title: "Container and Presentational Components",
+        description: "Data wiring vs drawing, and conditional hooks via a child",
+        icon: RectangleGroupIcon,
+        Content: ContainerPresentational,
+      },
+      {
+        slug: "react-fast-updates",
+        title: "Fast Updates Without Re-rendering Everything",
+        description: "Colocation, useSyncExternalStore snapshots and refs",
+        icon: FireIcon,
+        Content: ReactFastUpdates,
       },
     ],
   },

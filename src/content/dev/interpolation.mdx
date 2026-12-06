@@ -79,6 +79,48 @@ Three details:
 
 The cost of prediction is **overshoot** when the motion reverses: the guess keeps going until the next message says otherwise. Test it with realistic data. A mock that jumps 57° around a circle per tick (`Math.sin(t)` with `t` counting seconds) makes any prediction look broken.
 
+## Measure rates on the sample clock
+
+Messages don't arrive exactly one second apart. Network jitter makes one arrive after 0.8 s and the next after 1.2 s, even though the measurements were taken exactly 1 s apart. If the speed is computed from **arrival** times, that jitter turns straight into wrong speeds.
+
+If messages carry the time of the measurement, use that instead:
+
+```ts
+const dt = (newMsg.timestamp - oldMsg.timestamp) / 1000; // time between measurements
+const speed = (newMsg.value - oldMsg.value) / dt;
+```
+
+Arrival time still has a job: "how long since the last message?" decides how far to extrapolate and when the feed counts as stalled. Two questions, two clocks.
+
+## Feedforward: predict from the input
+
+Extrapolating from the last two samples only knows the past. When the operator pushes the joystick, the prediction keeps showing the old speed until the next message proves things changed, up to a second late.
+
+But the joystick position is **known right now**, and it's what causes the change. Using a known cause to predict the effect is called **feedforward**. The model splits the speed into two parts:
+
+```ts
+speed = drift + gain * stick;
+```
+
+- **`drift`** is how fast the value changes on its own, with the stick released (here: the target moving along its path).
+- **`gain`** is how much extra speed one unit of stick deflection adds.
+
+Neither is known up front, so they're **learned from the messages**: if the stick was released during the last interval, the measured rate was pure drift. If it was pushed, whatever exceeds the drift came from the stick:
+
+```ts
+const rate = (value - track.value) / dt;
+if (Math.abs(track.stick) < STICK_IDLE) track.drift = rate;
+else if (Math.abs(track.stick) >= STICK_LEARN) track.gain = (rate - track.drift) / track.stick;
+```
+
+Three details that mattered:
+
+- **Don't divide by tiny numbers.** `(rate - drift) / stick` with `stick = 0.02` turns a little measurement noise into a huge gain. That's why there's a separate, larger threshold (`STICK_LEARN`) for learning than for "released" (`STICK_IDLE`). Any formula that divides by a measured value needs a floor like this.
+- **Real machines lag.** Hydraulics don't follow the stick instantly, so the predicted speed eases toward `drift + gain * stick` with its own time constant instead of jumping. Same formula as the easing above, applied to the speed instead of the position.
+- **Releasing stops at once.** When the stick goes back to the middle, the stick part of the speed is dropped immediately instead of eased out. Otherwise the drawn value coasts past the point where the real machine stopped, which looks like overshoot to the operator.
+
+Keep a switch back to plain extrapolation. A learned model can be wrong in ways a simple one isn't, and you want to compare both on the real machine.
+
 ## Smooth the picture, not the number
 
 A position the eye tracks should be fluid. A number someone reads should not: a label changing 60 times a second is unreadable. Aircraft displays rate-limit their digits on purpose. Show numbers as they arrive.
@@ -92,9 +134,9 @@ Real values never sit at exactly 0. If a cue lights up whenever a value is non-z
 
 ## Takeaway
 
-Ease with `shown += (target - shown) * a` and make `a` depend on frame time. Easing toward a fixed point still pulses, and a long time constant buys smoothness with lag. For fluid motion without lag, extrapolate a guess from the last two samples and ease toward that. Smooth what the eye follows, not what it reads, and use a dead band to stop noise from triggering anything.
+Ease with `shown += (target - shown) * a` and make `a` depend on frame time. Easing toward a fixed point still pulses, and a long time constant buys smoothness with lag. For fluid motion without lag, extrapolate a guess from the last two samples and ease toward that. Measure rates on the sample timestamps, and if the cause of a change is known (a joystick), use it to predict the speed before the next sample confirms it. Smooth what the eye follows, not what it reads, and use a dead band to stop noise from triggering anything.
 
 ## Open threads for next time
 
-- Using a known input (joystick position) to predict the speed before the next sample confirms it (feedforward).
+- The PT1 filter and dead time: the control-systems names for "follows with lag" and "reacts late".
 - Interpolating angles: 359° to 1° is 2°, not 358°.

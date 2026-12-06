@@ -1,0 +1,103 @@
+# Detecting Stale Data
+
+## Where I started
+
+Crane telemetry arrives once a second. If it's late, the screen shows where the crane **was**, not where it is, so the supervisor gets a red "data is old" banner when data is more than 2 s behind. To test it, a dev control delays the feed by 1500 ms. That should show no banner. Instead the banner flickered on and off, once a second, and shoved the layout up and down with it.
+
+The rendering was fine. The bug was in how "old" was defined.
+
+## Two clocks, two numbers
+
+There are two separate things that can go wrong with a feed:
+
+- **The data is late.** Messages arrive on time, but each one describes the past. The server measures this as **feed age**: "now, at send time, minus the timestamp of the measurement".
+- **The data stops.** Nothing arrives. The client measures this with its own timer: `since` = time since the last message arrived.
+
+```ts
+// server, just before sending
+const feedAgeMs = Math.max(0, Date.now() - measurement.timestamp);
+
+// client, every 100 ms
+const since = performance.now() - lastArrival;
+```
+
+Both are **durations**, not points in time. That's important: the client never compares its clock with the server's. It only adds time measured entirely on its own clock. (The server's subtraction does compare two clocks, the source's and its own. If they disagree, every feed age is off by the difference. That's **clock skew**, and it's why the `Math.max(0, ...)` is there.)
+
+A feed age alone can't detect a dead feed: when messages stop, the last value just sits there and never grows. A client timer alone can't detect a late feed: messages arrive on time. You need both.
+
+## The sawtooth
+
+The first version added them: "how old is the data on screen right now?"
+
+```ts
+const age = feedAgeMs + since;
+const stale = age > 2000;
+```
+
+That's the honest age. But at one message per second, `since` climbs from 0 to about 1000 and then drops back to 0 when the next message arrives. So `age` is a **sawtooth**:
+
+| since | feedAge + since | banner |
+|---|---|---|
+| 0 ms (message arrives) | 1500 | off |
+| 500 ms | 2000 | off |
+| 600 ms | 2100 | **on** |
+| 1000 ms (next message) | 1500 | **off** |
+
+Any feed with a feed age between 1000 and 2000 ms crosses the threshold twice a second. On a real feed that lags 1.2 s, the supervisor would get a blinking banner for the whole job.
+
+## Measure lateness, not age
+
+The fix is to stop counting the normal gap between messages. A 1 Hz feed can never promise data younger than 1 s, so the first second of silence is expected:
+
+```ts
+const latencyMs = Math.max(feedAgeMs, since - 1000);
+const stale = latencyMs > 2000;
+```
+
+- **While messages keep coming:** `since - 1000` stays negative, so the value is just `feedAge`. Flat, no sawtooth.
+- **When messages stop:** after the expected gap, `since - 1000` grows and eventually wins. The banner still fires for a dead feed, about 2 s after the next message was due.
+- **At the switch point** both terms are equal, so the number never jumps.
+
+It no longer means "how old is the data". It means **"how late is the data, beyond the normal rhythm"**, which is why "latency" fits better than "age" as a label.
+
+A design lesson came with it: the number on screen, its red style, the banner and the speed slowdown all read the **same value**. Before, the banner used a different formula than the number, so the screen could say "1500 ms" next to a banner claiming "older than 2 s".
+
+## Late vs slow: the conveyor belt
+
+My next question was: if each message takes 1.5 s to arrive, doesn't that mean only one every 1.5 s? Not in a pipeline. Several messages are in flight at once:
+
+```
+measured:  t=0    t=1    t=2    t=3
+arrives:   t=1.5  t=2.5  t=3.5  t=4.5
+```
+
+Like a conveyor belt: every part takes 10 minutes from start to end, but one comes off every minute. Delay and rate are independent. Two exceptions:
+
+- **A stage that's slower than the input** and works one at a time: a queue builds up and the delay **grows** with every message.
+- **Batching:** messages arrive in bursts with silence between, so both `feedAge` and `since` jump around.
+
+## Hysteresis: different thresholds for on and off
+
+Even with the fix, a value that **hovers around** the threshold (1900, 2100, 1950, 2050...) switches the banner on every message. The standard fix is **hysteresis**: turn on above one threshold, turn off only below a lower one.
+
+```ts
+if (!stale && latencyMs > 2000) stale = true;
+else if (stale && latencyMs < 1500) stale = false;
+```
+
+A thermostat works the same way, so the heating doesn't click on and off every few seconds. The alternative is a hold time: switch off only after the value stayed below the threshold for a few seconds.
+
+Hysteresis needs memory (the current `stale`), so it's state rather than a pure function of the latest number. Add it once you know the real feed actually jitters around the threshold, not before.
+
+## Heartbeats
+
+Another design: the server re-sends the latest data every second even when nothing new arrived, with a growing feed age, like a heartbeat. Then the client could trust `feedAge` alone **while connected**. It still needs its own timer for a dropped connection, so the client doesn't get simpler. Pick heartbeats when you need to tell "the source is quiet" apart from "the connection is dead".
+
+## Takeaway
+
+Late and dead are different failures: measure lateness at the source (feed age) and silence at the client (time since the last message), as durations so clocks don't need to agree. Don't count the expected gap between messages, or a slow but healthy feed produces a sawtooth that flickers across any threshold. Drive every warning from one value, and add hysteresis when a real signal hovers near the line.
+
+## Open threads for next time
+
+- Measuring the last hop (server to client) too, which needs synchronised clocks or a round-trip ping.
+- How WebSocket ping/pong and SignalR's keep-alive detect a dead connection on their own.

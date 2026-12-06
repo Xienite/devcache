@@ -1,0 +1,88 @@
+# Flexbox Sizing, Scroll Areas and Sticky
+
+## Where I started
+
+A dialog had a header, a scrolling body and a footer with Back and Next. The footer scrolled away with the content. I moved the footer to a different component, which changed nothing. Later, a side panel needed its status card to stay pinned at the top while the rest scrolled, and `sticky` didn't stick. Icon buttons that should be square came out taller than wide.
+
+All of these came down to a few default behaviours of flexbox and positioning. Once I knew them, the fixes were one or two classes each.
+
+## Scrolling: who is the scroll container?
+
+Content scrolls inside the nearest ancestor with `overflow: auto` (or `scroll`) that's smaller than its content. If the **whole dialog** is that ancestor, header, body and footer all scroll together, no matter which component renders them.
+
+So the question is never "where is this rendered?" but "which box has the overflow?". To keep header and footer fixed, the **body** has to be the scroll container:
+
+```html
+<div class="flex max-h-[90dvh] flex-col">     <!-- dialog: fixed height, no overflow -->
+  <header>...</header>
+  <div class="min-h-0 flex-1 overflow-y-auto">  <!-- body: the only thing that scrolls -->
+    ...
+  </div>
+  <footer>...</footer>
+</div>
+```
+
+## `min-h-0`: the classic flexbox gotcha
+
+Without `min-h-0`, the body above **grows** instead of scrolling. Flex items have `min-height: auto` by default, which means "never shrink below my content". So the body insists on being as tall as its content, pushes the dialog to its full height, and never gets the chance to overflow.
+
+`min-height: 0` (`min-h-0`) allows it to shrink below its content, and only then does `overflow-y: auto` have something to do. The same applies to `min-width` in a horizontal flex row: a text-overflow ellipsis or a horizontally scrolling table inside a flex item often needs `min-w-0` on that item.
+
+## Shrinking passes down
+
+The fix had a side effect. Making the body shrinkable meant **its** children could shrink too: the body was itself a flex column, and a table inside it got squashed to a sliver instead of the body scrolling.
+
+The cure is to stop the children from shrinking: `flex-shrink: 0` on each direct child (in Tailwind, `*:shrink-0` on the body). `shrink-0` only prevents shrinking, not growing, so a child with `flex-1` still fills space.
+
+## Stretch: why my square buttons were tall
+
+In a flex row, children stretch to the height of the tallest child. That's the default `align-items: stretch`. A row with a 56 px icon button next to a 64 px status item turns the button into 56 × 64.
+
+Options:
+
+- Make the sizes match (I used the 64 px button size).
+- `items-center` on the row, so nothing stretches.
+- `self-center` or `self-start` on the one item that shouldn't stretch.
+
+The same rule is why two cards side by side in a flex row end up equally tall, which is usually what you want.
+
+## Sticky only sticks inside its parent
+
+`position: sticky; top: 0` keeps an element at the top of the scroll container **while its parent is on screen**. Once the parent scrolls out, the sticky element leaves with it. So a sticky block wrapped in a small `div` together with one other card stops sticking as soon as that `div` is gone.
+
+Checklist when sticky doesn't work:
+
+1. **It needs an offset:** `top-0` (or `bottom-0`). Without one, it does nothing.
+2. **Its parent must be tall,** usually the scroll container itself. Make the sticky element a **direct child** of the scrolling panel.
+3. **No `overflow: hidden` or `auto` on an ancestor in between,** or that ancestor becomes the scroll container it sticks to.
+4. **Give it a background,** or the content scrolling underneath shows through.
+5. **Mind `z-index`.** Content that creates its own stacking (a focused input with `relative z-1`, say) can draw on top of the sticky block. Keep the sticky block's `z-index` above it.
+
+## Absolute: out of the flow
+
+A legend list opened above its button and pushed everything else in the corner upward. Normal elements take up space in the layout. **Absolutely positioned** elements don't: they float on top, positioned against the nearest ancestor with `position: relative` (or any non-static position).
+
+```html
+<div class="relative">
+  <button>Legend</button>
+  <ul class="absolute right-full bottom-0 mr-2 w-max">...</ul>
+</div>
+```
+
+`right-full` (`right: 100%`) puts the list's right edge at the wrapper's left edge, so it opens to the left. `w-max` matters: an absolute element shrinks to fit its containing block, and a narrow button-sized wrapper would squeeze the list into a tall column. `width: max-content` lets it be as wide as its content.
+
+## Smaller gotchas
+
+- **`overflow-x: auto` turns on vertical scrolling too.** If one axis is `auto` and the other `visible`, the browser computes `visible` as `auto`. A horizontally scrolling table wrapper can suddenly scroll vertically and cut off focus rings or shadows.
+- **`table-layout: fixed` uses the first row.** By default, tables size columns from their content, so a cell's text changing (a button label, an error message) shifts every column. `table-fixed` plus a width on the table fixes the columns. Column widths then come only from the **first row**, so set them on the header cells. `min-width` on table cells is ignored.
+- **Wrapping happens between flex items.** A toolbar that wraps can split anywhere between its items. Group items into wrapper elements to choose where the break may happen, and use `flex-wrap-reverse` if the second group should land on the upper line.
+- **Mobile viewport height.** `100vh` on phones and tablets can include the area behind the browser's address bar. `dvh` (dynamic viewport height) follows the actually visible area.
+
+## Takeaway
+
+Flex items refuse to shrink below their content (`min-h-0` fixes it) and stretch to the tallest sibling (`items-*` fixes it). Scrolling is decided by which box has the overflow, not which component renders the content. Sticky only works inside a tall parent, with an offset and a background. Absolute elements leave the layout, and often need `w-max` to keep their width.
+
+## Open threads for next time
+
+- CSS Grid, where `minmax(0, 1fr)` solves the same "won't shrink below content" problem for grid tracks.
+- Stacking contexts: why a high `z-index` sometimes still loses.

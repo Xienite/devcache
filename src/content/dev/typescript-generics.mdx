@@ -296,5 +296,5 @@ A generic is a variable for a type, and its job is to **link** types across a si
 
 ## Open threads for next time
 
-- More utility types (`Partial`, `Pick`, `Omit`) in real code. `Record` is covered above.
+- More utility types (`Partial`, `Required`, `Readonly`) in real code. `Record` is covered above, `Pick`, `Omit`, `Extract` and `Exclude` in Utility Types and Template Literal Types.
 - Mapped types (`{ [K in keyof T]: ... }`): the tool that *could* type the Map's insides. `Record<keyof T, string>` is a small mapped type under the hood, and writing it out by hand would let each key keep its own value type.

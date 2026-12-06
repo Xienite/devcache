@@ -1,0 +1,103 @@
+# Syncing State from a Server
+
+## Where I started
+
+The supervisor's tablet captures four calibration points by calling `Capture(crane, marker)` on the server. My first instinct was obvious: when the call succeeds, mark that cell as captured in local state. The ticket said the opposite: "cell state comes from the server's event, not local state". I thought that was over-engineering, since only the supervisor ever changes calibration. It wasn't.
+
+## Commands go up, state comes down
+
+In an app where several clients look at the same thing (here: one supervisor tablet, two operator tablets), split the traffic into two directions:
+
+- **Commands go up.** A client asks the server to do something: `Capture`, `SetCraneId`, `StartLift`. A command is a **request**, not a state change the client owns. The server may refuse it.
+- **State comes down.** The server decides what the new state is and **broadcasts** it to every interested client: `CalibrationStateUpdated`, `PairingStateUpdated`.
+
+The UI is then just a rendering of whatever the server last said.
+
+```ts
+async function capture(crane: CraneNumber, marker: Marker) {
+  await connection.capture(crane, marker); // may throw: show the error
+  // no setState here: the broadcast will update everyone, including me
+}
+
+connection.on("calibrationStateUpdated", (state) => setState(state));
+```
+
+## Why not update locally on success?
+
+- **Other clients need it too.** A return value only goes to the caller. The operator tablets never called `Capture`, but their maps must redraw once calibration is solved. Something has to tell them, and "the server tells everyone the new state" is exactly the broadcast.
+- **The server is the source of truth.** A local copy built from my own calls drifts: the server rejected a call, another tab reset a slot, the server restarted and lost its memory. With the broadcast there's nothing to drift.
+- **There's no single "done" moment.** I suggested the operators could just fetch the state "once the supervisor is done". But how does a separate device know when that is? It would have to poll, or the server would have to send a "something changed, go fetch" ping. That ping is the broadcast again, just with an extra round trip.
+
+Local state is still fine for things that are only about **this** client's UI: a "capturing..." spinner on a cell, or the error message of a call that failed. That's UI state, not the data.
+
+## Snapshot plus events
+
+Events only tell you about changes. A client that connects late, reloads the page, or loses Wi-Fi for ten seconds has missed some. So every piece of shared state needs two things:
+
+1. **A snapshot method:** `GetCalibrationState()` returns the full current state.
+2. **An event:** `CalibrationStateUpdated` keeps it current from then on.
+
+The client fetches the snapshot when the connection comes up (including after every reconnect) and applies events afterwards:
+
+```ts
+useEffect(() => {
+  if (status !== "connected") return;
+  let stale = false;
+  const off = connection.on("calibrationStateUpdated", setState); // subscribe first
+  connection.getCalibrationState().then((s) => {
+    if (!stale) setState(s); // then fetch the snapshot
+  });
+  return () => {
+    stale = true;
+    off();
+  };
+}, [connection, status]);
+```
+
+## Ordering: subscribe first, then fetch
+
+Order matters here. If you fetch the snapshot **first** and subscribe **after** the answer arrives, any event sent in between is lost forever.
+
+Subscribing first can make an event arrive **before** the snapshot. That's harmless if both carry the **full state**: the snapshot overwrites the event with state that is at least as new.
+
+Whether "at least as new" holds depends on the transport:
+
+- **One connection (a WebSocket, SignalR):** messages on one connection arrive in the order the server sent them. An event the server sent before answering your snapshot request arrives before the answer. No race.
+- **Two channels (snapshot over HTTP, events over a WebSocket):** no ordering between them. A slow HTTP response can carry older state than an event that already arrived. The usual fix is a **version number** on the state: ignore anything older than what you have.
+
+## Full state or deltas?
+
+An event can carry the whole new state (`{ crane1ASet: true, crane1BSet: false, ... }`) or just the change (`"Crane 1 marker A captured"`).
+
+- **Full state** is idempotent: applying it twice, or out of order with a snapshot, gives the same result. Easy to get right.
+- **Deltas** are smaller, but a missed or duplicated one corrupts the client's copy, so they need sequence numbers and a resync path.
+
+For small state like settings, pairing or calibration, full state is the simple choice.
+
+## Broadcasts carry everything; filter on the client
+
+Some events go to everyone even though each client only cares about part of them. The guidance feed sends one message per crane per tick to **all** clients. The operator tablet for Crane 1 has to drop Crane 2's messages:
+
+```ts
+function startGuidance(connection: Connection, craneId: string | undefined) {
+  return (onMessage: (g: Guidance) => void) => {
+    if (!craneId) return () => {}; // nothing to show yet
+    return connection.on("guidanceUpdated", (g) => {
+      if (g.craneId === craneId) onMessage(g);
+    });
+  };
+}
+```
+
+Without the filter, the HUD flipped between both cranes every message. Worse, the smoothing computed a "speed" between Crane 1's value and Crane 2's value.
+
+The alternative is server-side filtering with **groups** (SignalR) or **rooms** (Socket.IO): each client joins "crane-1", and the server sends only to that group. That saves bandwidth, but the server has to track memberships. Broadcasting and filtering client-side is simpler when the messages are small.
+
+## Takeaway
+
+Clients send commands. The server owns the state and broadcasts it. Each client renders the latest state it heard, fetches a snapshot on every (re)connect, and subscribes before fetching so nothing falls through the gap. Prefer full-state events, they're forgiving. Local state is for this client's UI only: spinners, errors, drafts.
+
+## Open threads for next time
+
+- Optimistic updates: showing the result before the server confirms, and rolling back if it refuses.
+- Libraries that do this for HTTP APIs (TanStack Query's cache, invalidation and refetch on reconnect).

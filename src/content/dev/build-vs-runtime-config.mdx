@@ -1,0 +1,100 @@
+# Build-Time vs Runtime Configuration
+
+## Where I started
+
+The app had a dev-only control strip (simulated gamepads, buttons to delay the feed), shown only when `import.meta.env.DEV` was true. For the demo we ran the whole stack with Docker Compose, where the backend was set to `Staging`, the simulator mode. The backend was happy. The frontend showed no control strip, so nothing sent gamepad input, and the cranes never moved.
+
+My fix attempt was to add `VITE_ENABLE_HARNESS: "true"` under `environment:` in the compose file. It did nothing. That's when the difference between build time and runtime clicked.
+
+## Two kinds of program
+
+**A backend reads its configuration when it starts.** The same compiled program behaves differently depending on environment variables and config files present at startup. Change a variable, restart, new behaviour.
+
+**A frontend is decided when it's built.** `vite build` produces static files: HTML, CSS, JS. A web server (nginx, a CDN) hands those files to the browser, and the JS runs **on the user's device**, not on the server. It can't read the server's environment variables, because it never runs there. Anything it needs to know must be written into the files during the build.
+
+The backend is like a program that reads a config file every morning. The frontend is like a printed brochure: what's on it was decided at the printer.
+
+## How Vite bakes values in
+
+In Vite, `import.meta.env.SOMETHING` is **replaced with the literal value** while building:
+
+```ts
+// source
+const showHarness = import.meta.env.DEV || import.meta.env.VITE_ENABLE_HARNESS === "true";
+
+// in the built bundle (with the flag unset)
+const showHarness = false || undefined === "true";
+```
+
+A few rules follow from that:
+
+- **Built-in values:** `DEV` is true under the dev server (`vite`), false in a normal `vite build`. `PROD` is the opposite. `MODE` is the mode name.
+- **Only `VITE_`-prefixed variables** from the environment or `.env` files are exposed. That's a safety net, so a stray `DATABASE_PASSWORD` in your shell doesn't end up in the bundle.
+- **Everything baked in is public.** Anyone can open the JS file and read it. Never put a secret in a `VITE_` variable, prefix or not.
+- **Changing a value needs a rebuild.** Not a restart, a rebuild.
+- **`.env` files are mode-specific.** `.env.development.local` is only loaded in development mode. Run `vite build` and its values are gone, even though the file is right there.
+
+## Docker: build args vs environment
+
+With Docker the split shows up in the compose file:
+
+```yaml
+frontend:
+  build:
+    context: ./frontend
+    args:
+      VITE_ENABLE_HARNESS: ${ENABLE_HARNESS:-false}  # build time
+  # environment: would be runtime: too late, the bundle is already built
+
+backend:
+  environment:
+    ASPNETCORE_ENVIRONMENT: Staging  # runtime: read when the process starts
+```
+
+And the frontend's Dockerfile has to pass the build arg into the build step:
+
+```dockerfile
+FROM node:22 AS build
+ARG VITE_ENABLE_HARNESS
+ENV VITE_ENABLE_HARNESS=$VITE_ENABLE_HARNESS
+RUN npm run build
+```
+
+`ARG` only exists during the build, `ENV` makes it visible to `npm run build`. It must come **before** the `RUN`. And since the value lives in the image, `docker compose up` alone doesn't pick up a change. You need `docker compose up --build`.
+
+To check that it worked, search the built files for the text of the hidden component, or just open the page.
+
+## Layered configuration on the backend
+
+Backends usually merge several config sources, later ones overriding earlier ones. ASP.NET's default order:
+
+1. `appsettings.json`: defaults, committed
+2. `appsettings.{Environment}.json`: per environment, committed
+3. **User secrets**: a JSON file in your user profile, outside the repo. **Only loaded in Development.**
+4. Environment variables
+5. Command-line arguments
+
+Nested keys use a double underscore in environment variables: `Fms__User` sets `Fms:User`. The Node equivalent is `process.env` plus a library like `dotenv`, and the idea is the same everywhere: defaults in files, secrets and per-machine values from the environment.
+
+The trap in step 3: a developer stores credentials as user secrets, then runs the backend as `Production` to test the real data feed. The secrets file still exists, but nobody reads it. The password comes out empty and the server answers 401, with no hint why. Environment variables are read in every environment, which is why deployments use them.
+
+## Environment name vs feature flags
+
+`Development`, `Staging` and `Production` answer one question: **which deployment stage is this?** It's tempting to hang other decisions on it too: "simulator in Development and Staging, real data in Production".
+
+That works as long as stage and behaviour always line up. When they don't (testing real data on the staging server, say), you'd want a separate setting like `Telemetry:Source = Simulator | Fms`, so each question has its own switch. Whether that's worth it depends on whether you actually need the odd combinations. For us, "staging means simulator, production means real data" was enough, and a separate setting would have been speculative.
+
+Either way the frontend needs its own flag, because it can't read the backend's environment. The alternative is for the frontend to **ask** the backend at runtime ("which features are on?"), which gives one source of truth at the price of an extra endpoint.
+
+## One codebase, many configurations
+
+The same idea scales up: don't keep a separate branch for "the live version". A branch drifts within days, and you end up running code that was never tested together. Ship the same tagged code everywhere, and let configuration decide the differences.
+
+## Takeaway
+
+Backends read config at startup; frontends have it baked in at build time. In Vite, `import.meta.env` values are replaced during the build, only `VITE_` variables are exposed, and everything in the bundle is public. In Docker, frontend values are build args, not `environment:`, and need a rebuild. Backends layer config sources, and some sources (user secrets, mode-specific `.env` files) are only read in certain environments, so know which ones apply where you run.
+
+## Open threads for next time
+
+- Runtime config for static frontends: serving a `config.json` the app fetches on startup, or injecting values into `index.html` when the container starts.
+- Secret managers (Docker secrets, cloud key vaults) instead of plain environment variables.

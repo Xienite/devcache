@@ -1,0 +1,99 @@
+# Container and Presentational Components
+
+## Where I started
+
+The project had a rule for UI components: "panels and cards take typed props and fetch nothing themselves". The site map followed it with two components, `LiveSiteMap` and `SiteMap`. I didn't see why the map needed two components when one would do, until I had to add a value to it and wasn't sure which of the two it belonged in.
+
+## The split
+
+- **A presentational component** only draws what it gets as props. It doesn't know where data comes from: no connection, no fetching, no global state. Same props in, same picture out.
+- **A container component** knows where the data comes from. It calls the hooks (connection, server state, context), turns the results into the shape the presentational component wants, and renders it.
+
+```tsx
+// presentational: just draws
+function SiteMap({ cranes, hooks, load }: SiteMapProps) {
+  return (
+    <Stage>
+      {cranes.map((c) => <Crane key={c.id} {...c} />)}
+      {load && <Load {...load} />}
+    </Stage>
+  );
+}
+
+// container: gathers data, passes it on
+function LiveSiteMap() {
+  const connection = useConnection();
+  const hooks = useSmoothHooks(connection);
+  const { locked } = useDSollLock();
+
+  const load = locked === undefined ? undefined : { length: locked + 2 * OVERHANG };
+  return <SiteMap cranes={CRANES} hooks={hooks} load={load} />;
+}
+```
+
+The naming convention I ended up with: `LiveX` is the container, `X` the presentational part.
+
+## Why bother
+
+- **Testing.** A test can render `SiteMap` with any props, including weird edge cases, without faking a server connection.
+- **Reuse.** The same `SiteMap` can draw live data, a recorded session, a showcase page with mock data, or a planning preview.
+- **Clear place for decisions.** "The drawn load is the locked distance plus an overhang on each side" is a decision about data, so it goes in the container. The drawing code stays simple.
+- **Design work.** A presentational component can be built and reviewed against mock data before the backend exists.
+
+## Where does a new value go?
+
+When I needed the locked distance on the map, the split answered it:
+
+1. The container calls the hook that provides it.
+2. It builds the prop the presentational component already takes, or a new one.
+3. The presentational component only learns about a new prop, never about a hook.
+
+A good sign the split is working: changing **where** data comes from (a different hook, a mock, a new backend method) only touches the container.
+
+## Handling "not there yet"
+
+Server data is often missing at first. The container is the natural place to turn that into "either a full object or nothing":
+
+```ts
+const load = locked === undefined ? undefined : { length: locked + 2 * OVERHANG };
+```
+
+The presentational component then takes `load?: MapLoad` and renders `{load && <Load {...load} />}`. TypeScript flags every place that uses `load` without checking, which gives you a to-do list. Inventing a fallback value (`locked ?? 13`) is worse: it draws something that looks like data but isn't.
+
+## A second use: calling a hook conditionally
+
+Hooks can't be called conditionally. React doesn't know hooks by name, only by **call order**: first `useState`, second `useMemo`, and so on. This crashes as soon as `craneId` goes from `undefined` to a value, because the order shifts ("Rendered more hooks than during the previous render"):
+
+```tsx
+const guidance = craneId ? useGuidance(craneId) : null; // breaks the rules of hooks
+```
+
+A component, on the other hand, **can** be rendered conditionally. So move the hook into a small container and render that conditionally:
+
+```tsx
+function LiveHud({ craneId }: { craneId: string }) {
+  const guidance = useGuidance(craneId); // always called, craneId always defined
+  return <Hud guidance={guidance} />;
+}
+
+// in the parent
+{craneId ? <LiveHud craneId={craneId} /> : <IdleHud />}
+```
+
+Bonus: the child mounts with the right ID from the start, so its subscription never has to deal with an `undefined` ID.
+
+Related rule: an early `return` in a component must come **after** all hook calls. A `return null` above a hook is a conditional hook call in disguise.
+
+This only works if everything that needs the hook's value lives inside the child. If half the parent also needs it, the alternative is to call the hook unconditionally and let it accept `undefined` (subscribe to nothing, return `null`).
+
+## The modern view
+
+The pattern was popularised around 2015, when containers were often class components and presentational ones were functions. With hooks, Dan Abramov (who wrote the original article) stopped recommending it as a strict rule, since a custom hook can now hold the data logic without an extra component. I still find it useful as a **guideline** for UI pieces that are drawn from data: keep drawing components free of data fetching, and put the wiring one level up.
+
+## Takeaway
+
+Presentational components draw props. Containers fetch, decide and pass props down. The split makes drawing code easy to test and reuse, and tells you where a new piece of data belongs. Because a component can be rendered conditionally but a hook can't be called conditionally, a small container is also the clean way to call a hook only once its input exists.
+
+## Open threads for next time
+
+- Server components (Next.js and similar), where "fetches data" and "draws" can even run in different places.
