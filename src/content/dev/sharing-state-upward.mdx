@@ -1,0 +1,107 @@
+# Sharing State Upward
+
+## Where I started
+
+A setup wizard shows one step at a time inside a dialog, with Back and Next buttons in the dialog's footer. Next should stay disabled until the current step is done. For the site calibration step, "done" means the server says the site is calibrated, and that value lives in the step's own hook:
+
+```tsx
+function SiteCalibrationStep() {
+  const { calibrationState } = useCalibration();
+  // calibrationState.isCalibrated is known here...
+}
+
+function CalibrationWizard() {
+  // ...but Next is decided here, if the wizard renders the footer
+}
+```
+
+The data lives in the child, and the decision is needed in the parent. How do you get it there?
+
+## Props only flow down
+
+A parent can hand anything to a child through props. A child can't hand anything back the same way. The only path upward is a **function the parent passes down**, which the child calls:
+
+```tsx
+// parent
+const [canContinue, setCanContinue] = useState(false);
+<SiteCalibrationStep onCanContinueChange={setCanContinue} />
+<WizardFooter nextDisabled={!canContinue} />
+```
+
+The open question is **when** the child calls it.
+
+## Not during render
+
+The obvious version is to call it right in the component body:
+
+```tsx
+function SiteCalibrationStep({ onCanContinueChange }) {
+  const { calibrationState } = useCalibration();
+  onCanContinueChange(!!calibrationState?.isCalibrated); // don't
+}
+```
+
+That updates the **parent's** state while React is still rendering the **child**. React warns about it ("Cannot update a component while rendering a different component"), and it can loop: the parent re-renders, so the child re-renders, so the child sets state again. Rendering has to stay pure: it describes what to show and changes nothing.
+
+## An event handler, if there is one
+
+State updates belong in event handlers. If the change came from a click, you'd call the callback in the click handler and be done.
+
+Here there's no click. The change comes from the server, so there's no obvious handler, and that's where the effect shows up.
+
+## The effect: works, but costs something
+
+```tsx
+useEffect(() => {
+  onCanContinueChange(!!calibrationState?.isCalibrated);
+}, [calibrationState, onCanContinueChange]);
+```
+
+"After rendering, tell the parent." It works, but:
+
+- **An extra render every time.** The child renders, the effect runs, the parent's state changes, and both render again.
+- **A moment of stale UI.** Between the first render and the effect, the footer still shows the old value.
+- **Bookkeeping in the parent.** When the step changes, the parent has to reset `canContinue`, or the next step starts with the previous step's answer.
+
+React's docs list this exact pattern (syncing a child's value into a parent through an effect) under "You Might Not Need an Effect".
+
+## Better options
+
+**1. Call it where the data arrives.** The hook receives the server message in a callback. That callback is effectively an event handler, so calling the parent's function there is fine and needs no effect. The cost: the hook now knows about the wizard, which mixes two concerns.
+
+**2. Lift the state itself, not a copy.** The parent calls the hook and passes the data down:
+
+```tsx
+function CalibrationWizard() {
+  const calibration = useCalibration();
+  // ...
+  <SiteCalibrationStep calibration={calibration} />
+  <WizardFooter nextDisabled={!calibration.calibrationState?.isCalibrated} />
+}
+```
+
+Now there's one owner and nothing to sync. This is what "lifting state up" really means. The cost: the parent owns every step's data and grows with each new step.
+
+**3. Move the UI that needs the data down instead.** If the step renders its own footer, the value never has to travel up at all:
+
+```tsx
+function SiteCalibrationStep({ nav }) {
+  const { calibrationState } = useCalibration();
+  return (
+    <>
+      {/* ... */}
+      <WizardFooter {...nav} nextDisabled={!calibrationState?.isCalibrated} />
+    </>
+  );
+}
+```
+
+The parent passes down **how** to navigate (`nav`), and the child decides **whether** it may. That's what the wizard ended up doing.
+
+## The rule of thumb
+
+Put state in the lowest component that has everything it needs. If a parent needs a child's value, either lift the state up so the parent owns it, or move the UI that needs it down. Copying it upward with an effect is the fallback, not the default.
+
+## A side lesson: check the actual cause
+
+This started because the footer buttons scrolled with the content, and moving the footer to the parent looked like the fix. It wasn't: the whole `DialogContent` was the scroll container, so anything inside it scrolled, no matter which component rendered it. The fix was CSS: `overflow-y-auto` and `min-h-0` on the body, so only the body scrolls. (`min-h-0` matters because flex children default to `min-height: auto` and refuse to shrink below their content, so without it the body grows instead of scrolling.)

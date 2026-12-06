@@ -37,6 +37,7 @@ import {
   SparklesIcon,
   ForwardIcon,
   ArrowTrendingUpIcon,
+  ArrowUpCircleIcon,
   ArrowLongRightIcon,
   SwatchIcon,
 } from "@heroicons/react/24/outline";
@@ -80,6 +81,7 @@ import WhatToTest from "./dev/what-to-test.mdx";
 import Interpolation from "./dev/interpolation.mdx";
 import VectorsBasics from "./dev/vectors-basics.mdx";
 import CssCustomProperties from "./dev/css-custom-properties.mdx";
+import SharingStateUpward from "./dev/sharing-state-upward.mdx";
 
 export type Concept = {
   slug: string;
@@ -346,6 +348,13 @@ export const sections: Section[] = [
         description: "Who owns the state, and locking a dialog open",
         icon: AdjustmentsHorizontalIcon,
         Content: ControlledVsUncontrolled,
+      },
+      {
+        slug: "sharing-state-upward",
+        title: "Sharing State Upward",
+        description: "When a parent needs a child's value, and why not an effect",
+        icon: ArrowUpCircleIcon,
+        Content: SharingStateUpward,
       },
     ],
   },
